@@ -10,7 +10,9 @@ subclass both libraries' base classes, and responses and errors are created
 from the module the request came from.
 """
 
+import asyncio
 import contextlib
+import contextvars
 import functools
 import ssl
 import types
@@ -350,6 +352,86 @@ class _CurlTransportBase:
         )
 
 
+CURLINFO_TEXT = 0
+_curl_debug_callback: contextvars.ContextVar[
+    typing.Optional[typing.Callable[[int, bytes], None]]
+] = contextvars.ContextVar("cfcrawler_curl_debug_callback", default=None)
+
+
+class HttpcoreTraceEmulator:
+    """Turns curl's verbose messages into the httpcore `trace` events that httpx code
+    hooks into through `request.extensions["trace"]`:
+
+    - `connection.connect_tcp.complete` when the request opened a new connection
+    - `http11|http2.send_request_headers.complete` and `….send_request_body.complete`
+      once the whole request is on the wire, before the response arrives
+    """
+
+    def __init__(
+        self,
+        trace: typing.Callable[
+            [str, dict], typing.Coroutine[typing.Any, typing.Any, None]
+        ],
+    ):
+        self._trace = trace
+        self._prefix = "http11"
+        self._sent = False
+        self._pending: typing.List[asyncio.Task[None]] = []
+
+    def on_curl_debug(self, kind: int, data: bytes) -> None:
+        if kind != CURLINFO_TEXT:
+            return
+        if data.startswith(b"Established connection"):
+            self._emit("connection.connect_tcp.complete")
+        elif data.startswith(b"using HTTP/2"):
+            self._prefix = "http2"
+        elif data.startswith(
+            (b"Request completely sent off", b"upload completely sent off")
+        ):
+            self.mark_sent()
+
+    def mark_sent(self) -> None:
+        if self._sent:
+            return
+        self._sent = True
+        self._emit(f"{self._prefix}.send_request_headers.complete")
+        self._emit(f"{self._prefix}.send_request_body.complete")
+
+    def _emit(self, name: str) -> None:
+        # curl calls back synchronously from inside the event loop; the trace is async.
+        task = asyncio.get_running_loop().create_task(self._trace(name, {}))
+        self._pending.append(task)
+
+    async def wait(self) -> None:
+        """Settle the events, and raise their errors, before the response goes back,
+        as httpcore does."""
+        if self._pending:
+            await asyncio.gather(*self._pending)
+
+
+class _TracingAsyncSession(AsyncSession):
+    """Installs the running request's debug callback on the curl handle it gets.
+
+    curl_cffi only takes curl options per session, so the callback rides on a context
+    variable. The handle is reset when it goes back to the pool, so it lasts one request,
+    and requests without a `trace` don't pay for curl's verbose mode.
+    """
+
+    async def pop_curl(self) -> typing.Any:
+        curl = await super().pop_curl()
+        callback = _curl_debug_callback.get()
+        if callback is not None:
+            curl.setopt(CurlOpt.VERBOSE, 1)
+            curl.setopt(CurlOpt.DEBUGFUNCTION, callback)
+        return curl
+
+    def release_curl(self, curl: typing.Any) -> None:
+        # curl_cffi frees the callback's handle before removing the curl handle, which
+        # can still log; a callback into freed memory crashes the process.
+        curl.setopt(CurlOpt.VERBOSE, 0)
+        super().release_curl(curl)
+
+
 class AsyncCurlTransport(_CurlTransportBase, _AsyncBaseTransport):
     """Async httpx/httpx2 transport with a real browser TLS and HTTP/2 fingerprint."""
 
@@ -357,7 +439,7 @@ class AsyncCurlTransport(_CurlTransportBase, _AsyncBaseTransport):
     _session: AsyncSession
 
     def _create_session(self) -> AsyncSession:
-        return AsyncSession(
+        return _TracingAsyncSession(
             # curl_cffi caps in-flight requests at 10 by default; httpx at max_connections.
             max_clients=self._limits.max_connections or UNLIMITED_CLIENTS,
             **self._session_kwargs,
@@ -366,8 +448,22 @@ class AsyncCurlTransport(_CurlTransportBase, _AsyncBaseTransport):
     async def handle_async_request(self, request: typing.Any) -> typing.Any:
         self._apply_connection_limits()
         await request.aread()
-        with map_curl_errors(request):
-            response = await self._session.request(**self._request_kwargs(request))
+        trace = request.extensions.get("trace")
+        emulator = HttpcoreTraceEmulator(trace) if trace is not None else None
+        previous = _curl_debug_callback.get()
+        _curl_debug_callback.set(emulator.on_curl_debug if emulator else None)
+        try:
+            with map_curl_errors(request):
+                response = await self._session.request(**self._request_kwargs(request))
+        finally:
+            # Not `reset(token)`: that raises when cleanup runs in another context, and
+            # the raise would hide the request's own error.
+            _curl_debug_callback.set(previous)
+        if emulator is not None:
+            # In case a libcurl version words its messages differently: by the time
+            # the response headers are here, the request was surely sent.
+            emulator.mark_sent()
+            await emulator.wait()
         return self._to_httpx_response(request, response)
 
     def _apply_connection_limits(self) -> None:

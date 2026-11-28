@@ -1,3 +1,4 @@
+import asyncio
 import gzip
 import http.server
 import json
@@ -41,7 +42,11 @@ class EchoHandler(http.server.BaseHTTPRequestHandler):
 
 @pytest.fixture(scope="module")
 def server_url() -> typing.Iterator[str]:
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), EchoHandler)
+    # a deep backlog: the load test opens hundreds of connections at once
+    server_cls = type(
+        "Server", (http.server.ThreadingHTTPServer,), {"request_queue_size": 512}
+    )
+    server = server_cls(("127.0.0.1", 0), EchoHandler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{server.server_port}"
     server.shutdown()
@@ -165,3 +170,136 @@ async def test_transport_works_with_httpx2(server_url: str, closed_port_url: str
 
         with pytest.raises(httpx2.ConnectError):
             await client.get(closed_port_url)
+
+
+async def _held_server(release: "asyncio.Event", body_size: int = 0):
+    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        while True:
+            head = await reader.readuntil(b"\r\n\r\n")
+            length = next(
+                (
+                    int(line.split(b":")[1])
+                    for line in head.split(b"\r\n")
+                    if line.lower().startswith(b"content-length:")
+                ),
+                0,
+            )
+            await reader.readexactly(length)
+            await release.wait()
+            writer.write(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok")
+            await writer.drain()
+
+    server = await asyncio.start_server(serve, "127.0.0.1", 0)
+    return server, f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", [None, b"x" * 300_000])
+async def test_trace_reports_the_request_sent_before_the_response(
+    body: typing.Optional[bytes],
+):
+    """httpx code waits on httpcore's `send_request_body.complete` (e.g. to fire a bid
+    while a search is in flight): it must come once the request is out, not at response."""
+    release = asyncio.Event()
+    server, url = await _held_server(release)
+    events: typing.List[str] = []
+    sent = asyncio.Event()
+
+    async def trace(name: str, info: dict) -> None:
+        events.append(name)
+        if name.endswith("send_request_body.complete"):
+            sent.set()
+
+    async with server, AsyncClient(browser=Browser.CHROME, trust_env=False) as client:
+        method = "GET" if body is None else "POST"
+        request = client.build_request(
+            method, url, content=body, extensions={"trace": trace}
+        )
+        response_task = asyncio.create_task(client.send(request))
+        await asyncio.wait_for(sent.wait(), timeout=5)
+        assert not response_task.done()
+        release.set()
+        assert (await response_task).text == "ok"
+
+        events.clear()
+        await client.get(url, extensions={"trace": trace})
+
+    assert "connection.connect_tcp.complete" not in events  # reused the connection
+
+
+@pytest.mark.asyncio
+async def test_trace_reports_new_connections():
+    release = asyncio.Event()
+    release.set()
+    server, url = await _held_server(release)
+    events: typing.List[str] = []
+
+    async def trace(name: str, info: dict) -> None:
+        events.append(name)
+
+    async with server, AsyncClient(browser=Browser.CHROME, trust_env=False) as client:
+        await client.get(url, extensions={"trace": trace})
+    assert events == [
+        "connection.connect_tcp.complete",
+        "http11.send_request_headers.complete",
+        "http11.send_request_body.complete",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_traced_requests_survive_load_and_abandoned_streams(server_url: str):
+    """curl must never call a debug callback curl_cffi already freed: that crashes."""
+    import gc
+
+    async def trace(name: str, info: dict) -> None:
+        gc.collect()
+
+    async with AsyncClient(browser=Browser.CHROME, trust_env=False) as client:
+
+        async def one(i: int) -> None:
+            if i % 3 == 0:
+                async with client.stream(
+                    "GET", server_url, extensions={"trace": trace}
+                ):
+                    pass  # closed without reading the body
+            else:
+                await client.get(server_url, extensions={"trace": trace})
+
+        await asyncio.gather(*(one(i) for i in range(300)))
+        gc.collect()
+        assert (await client.get(server_url)).json() == {"hello": "world"}
+
+
+@pytest.mark.asyncio
+async def test_traced_streams_abandoned_mid_body_dont_crash():
+    import gc
+
+    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            while True:
+                await reader.readuntil(b"\r\n\r\n")
+                writer.write(b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n")
+                for _ in range(100):  # a slow body the client walks away from
+                    writer.write(b"400\r\n" + b"x" * 1024 + b"\r\n")
+                    await writer.drain()
+                    await asyncio.sleep(0.001)
+                writer.write(b"0\r\n\r\n")
+                await writer.drain()
+        except Exception:
+            pass
+
+    async def trace(name: str, info: dict) -> None:
+        gc.collect()
+
+    server = await asyncio.start_server(serve, "127.0.0.1", 0)
+    url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/"
+    async with server, AsyncClient(browser=Browser.CHROME, trust_env=False) as client:
+
+        async def abandon() -> None:
+            async with client.stream("GET", url, extensions={"trace": trace}) as resp:
+                async for _ in resp.aiter_raw():
+                    break
+            gc.collect()
+
+        for _ in range(3):
+            await asyncio.gather(*(abandon() for _ in range(20)))

@@ -115,6 +115,8 @@ client = httpx2.AsyncClient(
 
 Responses and errors come from the request's library, e.g. `httpx2.ConnectTimeout`.
 
+The async transport also emits httpcore's `trace` events when a request sets `extensions={"trace": ...}`: `connection.connect_tcp.complete` on a new connection, and `http11.send_request_body.complete` (or `http2.…`) once the request is on the wire, before the response. Code timed on those events keeps working.
+
 ## How this library works
 
 ### The Problem
