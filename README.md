@@ -74,16 +74,46 @@ def my_useragent_factory():
 client = AsyncClient(user_agent_factory=my_useragent_factory)
 ```
 
-You can also use asyncer to syncify the implementation
+For sync code there is `Client`, the `httpx.Client` counterpart with the same options:
 
 ```python
-from cfcrawler import AsyncClient
-from asyncer import syncify
+from cfcrawler import Client
 
-def get(url):
-    client = AsyncClient()
-    syncify(client.get)(url)
+with Client() as client:
+    client.get(url)
 ```
+
+### Fingerprint options
+
+Both clients take every `httpx` argument (`proxies`, `verify`, `cert`, `limits`, `timeout`, `mounts`, ...) plus:
+
+```python
+AsyncClient(
+    browser=Browser.CHROME,     # headers, user agents and TLS profile
+    impersonate="chrome131",    # any curl_cffi target, e.g. "safari", "firefox"
+    ja3="771,4865-...",         # custom TLS fingerprint
+    akamai="1:65536;...",       # custom HTTP/2 fingerprint
+    extra_fp={...},             # more fingerprint knobs, see curl_cffi docs
+    local_address="10.0.0.2",   # local IP or interface to send from
+)
+```
+
+curl's raw response and timing info are available as `response.extensions["curl"]`.
+
+### Using the transport with your own httpx / httpx2 client
+
+`AsyncCurlTransport` and `SyncCurlTransport` work with plain `httpx` and with [httpx2](https://github.com/pydantic/httpx2) (`pip install "cfcrawler[httpx2]"`). With `default_headers=True` curl sends the impersonated browser's headers:
+
+```python
+import httpx2
+from cfcrawler import AsyncCurlTransport
+
+client = httpx2.AsyncClient(
+    transport=AsyncCurlTransport(impersonate="chrome", default_headers=True)
+)
+```
+
+Responses and errors come from the request's library, e.g. `httpx2.ConnectTimeout`.
 
 ## How this library works
 
