@@ -101,7 +101,13 @@ Cloudflare figures out if you're not a real browser by comparing your TLS Finger
 
 ### How My Library Helps
 
-This library handles that problem by aligning your TLS Fingerprint with your user-agent, making it harder for Cloudflare to detect that you're not a real browser. The best part? It's just 10 lines of code! In source code, checkout `cfcrawler/tls.py` to see how it works.
+Matching only the cipher suites is no longer enough: Cloudflare and Akamai look at the whole Client Hello (supported groups, GREASE, extensions such as ALPS and certificate compression) and at HTTP/2 settings. Python's `ssl` module sits on OpenSSL, which cannot produce any of those browser-specific fields.
+
+So cfcrawler sends requests through [curl_cffi](https://github.com/lexiforest/curl_cffi), whose bundled curl is built on BoringSSL (Chrome's TLS library) and reproduces real browser handshakes. It is plugged in as an httpx transport, so `AsyncClient` is still a regular `httpx.AsyncClient`: headers, cookies, redirects, auth, event hooks and `httpx.Response` all behave as before. cfcrawler also sends the browser's own headers (`sec-ch-ua`, `sec-fetch-*`, ...) in the browser's order, matched to the rotated user agent.
+
+`http2=True` is the default, because a "browser" that only speaks HTTP/1.1 is itself a bot signal. If you pass your own `transport=`, cfcrawler falls back to the old OpenSSL cipher tuning on it.
+
+Requires Python 3.10+.
 
 ## Coming Next
 
