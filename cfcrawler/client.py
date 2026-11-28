@@ -2,7 +2,7 @@ import random
 import typing
 from functools import lru_cache
 
-from httpx import URL, AsyncHTTPTransport, Headers, _types
+from httpx import AsyncHTTPTransport, Headers, Proxy, _types
 from httpx._client import AsyncClient as _AsyncClient
 from httpx._config import (
     DEFAULT_LIMITS,
@@ -83,18 +83,11 @@ class AsyncClient(_AsyncClient):
         self.user_agent_factory = user_agent_factory
         self.use_fake_useragent_library = use_fake_useragent_library
         self.default_user_agent = default_user_agent
-        if proxies is not None and not isinstance(proxies, (str, URL)):
-            raise TypeError(
-                "cfcrawler sends requests through curl, which takes one proxy URL; "
-                "per-scheme proxy mappings are not supported."
-            )
         self._custom_transport = transport or CurlTransport(
-            self.browser,
-            http2=http2,
-            verify=verify is not False,
-            proxy=None if proxies is None else str(proxies),
+            self.browser, http2=http2, verify=verify, cert=cert, limits=limits
         )
         self.ecdh_curve = ecdh_curve
+        self._http2 = http2
         self.cipher_suite = cipher_suite
 
         super().__init__(
@@ -115,6 +108,7 @@ class AsyncClient(_AsyncClient):
             transport=self._custom_transport,
             app=app,
             http1=http1,
+            proxies=proxies,
             limits=limits,
             trust_env=trust_env,
             default_encoding=default_encoding,
@@ -125,6 +119,28 @@ class AsyncClient(_AsyncClient):
         self._headers = Headers(get_browser_headers(self.browser))
         self._set_headers_in_place(Headers(headers).multi_items())
         self.rotate_useragent()
+
+    def _init_proxy_transport(
+        self,
+        proxy: Proxy,
+        verify: _types.VerifyTypes = True,
+        cert: typing.Optional[_types.CertTypes] = None,
+        http1: bool = True,
+        http2: bool = False,
+        limits: Limits = DEFAULT_LIMITS,
+        trust_env: bool = True,
+    ) -> AsyncBaseTransport:
+        # httpx builds one transport per proxy pattern (incl. env proxies) and
+        # routes requests itself; each one just needs the browser handshake too.
+        # `http2` arrives as False because the client hides it from httpx.
+        return CurlTransport(
+            self.browser,
+            http2=self._http2,
+            verify=verify,
+            cert=cert,
+            proxy=proxy,
+            limits=limits,
+        )
 
     def rotate_useragent(self):
         user_agent_headers = get_user_agent_headers(self.get_random_user_agent())
