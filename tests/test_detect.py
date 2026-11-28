@@ -14,7 +14,7 @@ async def test_passes_cloudflare(browser: Browser):
     # Cloudflare on futbin no longer sets `__cf_bm`, so the status is the signal.
     async with AsyncClient(browser=browser) as client:
         resp = await client.get("https://www.futbin.com/")
-    assert resp.status_code == 200
+    assert resp.status_code == 200, resp.text[:500]
 
 
 @pytest.mark.asyncio
@@ -23,7 +23,7 @@ async def test_passes_cloudflare_with_fake_useragent():
         browser=Browser.FIREFOX, use_fake_useragent_library=True
     ) as client:
         resp = await client.get("https://www.futbin.com/")
-    assert resp.status_code == 200
+    assert resp.status_code == 200, resp.text[:500]
 
 
 @pytest.mark.asyncio
