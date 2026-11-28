@@ -3,13 +3,27 @@ import typing
 from functools import lru_cache
 
 import typing_extensions as te
-from httpcore import AsyncConnectionPool, AsyncHTTPProxy, AsyncSOCKSProxy
+from httpcore import (
+    AsyncConnectionPool,
+    AsyncHTTPProxy,
+    AsyncSOCKSProxy,
+    ConnectionPool,
+    HTTPProxy,
+    SOCKSProxy,
+)
 
 from cfcrawler.types import Browser
 
 
 def mimic_tls_fingerprint_from_browser(
-    pool: typing.Union[AsyncConnectionPool, AsyncHTTPProxy, AsyncSOCKSProxy],
+    pool: typing.Union[
+        AsyncConnectionPool,
+        AsyncHTTPProxy,
+        AsyncSOCKSProxy,
+        ConnectionPool,
+        HTTPProxy,
+        SOCKSProxy,
+    ],
     browser: Browser,
     ecdh_curve: typing.Optional[str] = None,
     cipher_suite: typing.Optional[str] = None,
