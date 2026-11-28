@@ -17,9 +17,11 @@ def mimic_tls_fingerprint_from_browser(
     if pool._ssl_context is None:
         pool._ssl_context = ssl.create_default_context()
 
-    ecdh_curve = ecdh_curve or "secp384r1"
     cipher_suite = cipher_suite or get_cipher_suite(browser)
-    pool._ssl_context.set_ecdh_curve(ecdh_curve)
+    # Browsers offer several groups (x25519, P-256, ...). Pinning a single curve
+    # is itself a bot fingerprint and makes Akamai-fronted hosts abort the handshake.
+    if ecdh_curve:
+        pool._ssl_context.set_ecdh_curve(ecdh_curve)
     pool._ssl_context.set_ciphers(cipher_suite)
     pool._ssl_context.check_hostname = False
 
@@ -30,19 +32,16 @@ def mimic_tls_fingerprint_from_browser(
 
 @lru_cache
 def get_cipher_suite(browser: Browser) -> str:
+    # TLS 1.2 suites in the order each browser sends them; TLS 1.3 suites
+    # are not configurable through the stdlib and already match OpenSSL's order.
     if browser == Browser.CHROME:
         cipher_suites = [
-            "TLS_AES_128_GCM_SHA256",
-            "TLS_CHACHA20_POLY1305_SHA256",
-            "TLS_AES_256_GCM_SHA384",
             "ECDHE-ECDSA-AES128-GCM-SHA256",
             "ECDHE-RSA-AES128-GCM-SHA256",
-            "ECDHE-ECDSA-CHACHA20-POLY1305",
-            "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256",
-            "ECDHE-RSA-CHACHA20-POLY1305",
+            "ECDHE-ECDSA-AES256-GCM-SHA384",
             "ECDHE-RSA-AES256-GCM-SHA384",
-            "ECDHE-ECDSA-AES256-SHA",
-            "ECDHE-ECDSA-AES128-SHA",
+            "ECDHE-ECDSA-CHACHA20-POLY1305",
+            "ECDHE-RSA-CHACHA20-POLY1305",
             "ECDHE-RSA-AES128-SHA",
             "ECDHE-RSA-AES256-SHA",
             "AES128-GCM-SHA256",
@@ -52,9 +51,6 @@ def get_cipher_suite(browser: Browser) -> str:
         ]
     elif browser == Browser.FIREFOX:
         cipher_suites = [
-            "TLS_AES_128_GCM_SHA256",
-            "TLS_CHACHA20_POLY1305_SHA256",
-            "TLS_AES_256_GCM_SHA384",
             "ECDHE-ECDSA-AES128-GCM-SHA256",
             "ECDHE-RSA-AES128-GCM-SHA256",
             "ECDHE-ECDSA-CHACHA20-POLY1305",
