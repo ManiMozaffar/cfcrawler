@@ -109,6 +109,15 @@ So cfcrawler sends requests through [curl_cffi](https://github.com/lexiforest/cu
 
 Requires Python 3.10+.
 
+## Running the tests
+
+```bash
+uv run pytest -m "not live"   # offline
+uv run pytest -m live -rxX    # hits futbin (Cloudflare) and EA Pro Clubs (Akamai)
+```
+
+Bot protection also scores IP reputation, and datacenter IPs (like CI runners) get challenged regardless of fingerprint. Live tests therefore read a rotating residential proxy from `CFCRAWLER_TEST_PROXY` (e.g. `http://login:password@host:port`), either from your shell or from a gitignored `.env` file. Each live test retries on up to 3 fresh exit IPs; if all are blocked it is reported as XFAIL instead of failing. On GitHub the proxy lives in the `live-tests` environment, whose runs need a maintainer's approval.
+
 ## Coming Next
 
 1. CF JS Challenge solver

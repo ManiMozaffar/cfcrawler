@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ["3.12", "3.11", "3.10"]
+        python-version: ["3.14", "3.13", "3.12", "3.11", "3.10"]
       fail-fast: false
     steps:
       - name: Check out
@@ -28,8 +28,37 @@ jobs:
       - name: Install dependencies
         run: make install
 
-      - name: Run test
-        run: make test
+      - name: Run offline tests
+        run: uv run pytest -m "not live"
 
       - name: Run checks
         run: make check
+
+  live-tests:
+    # The `live-tests` environment requires a maintainer to approve each run and
+    # holds the residential proxy secret; fork PRs never receive secrets.
+    runs-on: ubuntu-latest
+    environment: live-tests
+    steps:
+      - name: Check out
+        uses: actions/checkout@v3
+
+      - name: Set up python
+        uses: actions/setup-python@v4
+        with:
+          python-version: "3.14"
+
+      - uses: yezz123/setup-uv@v4
+
+      - name: Install dependencies
+        run: make install
+
+      - name: Run live tests through the residential proxy
+        env:
+          CFCRAWLER_TEST_PROXY: ${{ secrets.CFCRAWLER_TEST_PROXY }}
+        run: |
+          if [ -z "$CFCRAWLER_TEST_PROXY" ]; then
+            echo "::error::CFCRAWLER_TEST_PROXY is not set in the live-tests environment"
+            exit 1
+          fi
+          uv run pytest -m live -rxX
