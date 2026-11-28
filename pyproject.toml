@@ -3,9 +3,13 @@ name = "cfcrawler"
 version = "0.1.0"
 description = "Cloudflare scraper and cralwer written in Async"
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 authors = [{ name = "Mani Mozaffar", email = "mani.mozaffar@gmail.com" }]
-dependencies = ["httpx>=0.20", "typing-extensions>=4.12.2"]
+dependencies = [
+    "curl-cffi>=0.17",
+    "httpx[brotli,zstd]>=0.27",
+    "typing-extensions>=4.12.2",
+]
 
 [tool.uv]
 dev-dependencies = [
