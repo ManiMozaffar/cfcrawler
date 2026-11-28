@@ -1,6 +1,6 @@
 [project]
 name = "cfcrawler"
-version = "1.0.0"
+version = "1.1.0"
 description = "Cloudflare scraper and cralwer written in Async"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -23,11 +23,14 @@ dev-dependencies = [
     "tox>=4.18.0",
     "tox-gh-actions>=3.2.0",
     "tox-uv>=1.11.2",
+    "httpx2[brotli,zstd]>=2.16; python_version >= '3.11'",
 ]
 
 
 [project.optional-dependencies]
 ua = ["fake-useragent>=1.5.1"]
+# Use the transports with httpx2 clients; brotli/zstd decode what browsers accept.
+httpx2 = ["httpx2[brotli,zstd]>=2.16; python_version >= '3.11'"]
 
 [project.urls]
 Homepage = "https://github.com/ManiMozaffar/cfcrawler"

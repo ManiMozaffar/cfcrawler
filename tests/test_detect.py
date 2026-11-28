@@ -6,7 +6,7 @@ import httpx
 import pytest
 from httpx import AsyncClient as DetectedClient
 
-from cfcrawler.client import AsyncClient
+from cfcrawler.client import AsyncClient, Client
 from cfcrawler.types import Browser
 
 pytestmark = [pytest.mark.live, pytest.mark.asyncio]
@@ -31,6 +31,21 @@ async def get_with_fresh_ips(url: str, **client_kwargs: typing.Any) -> httpx.Res
         try:
             async with AsyncClient(proxies=PROXY, **client_kwargs) as client:
                 resp = await client.get(url)
+        except httpx.TransportError as exc:
+            outcomes.append(type(exc).__name__)
+            continue
+        if resp.status_code == 200:
+            return resp
+        outcomes.append(str(resp.status_code))
+    pytest.xfail(f"blocked on {ATTEMPTS} different exit IPs: {outcomes}")
+
+
+def sync_get_with_fresh_ips(url: str, **client_kwargs: typing.Any) -> httpx.Response:
+    outcomes: typing.List[str] = []
+    for _ in range(ATTEMPTS):
+        try:
+            with Client(proxies=PROXY, **client_kwargs) as client:
+                resp = client.get(url)
         except httpx.TransportError as exc:
             outcomes.append(type(exc).__name__)
             continue
@@ -82,3 +97,9 @@ async def test_stream_yields_body_before_it_finishes():
     first_chunk_at, last_chunk_at = chunks[0][0], chunks[-1][0]
     assert b"".join(chunk for _, chunk in chunks) == b"****"
     assert last_chunk_at - first_chunk_at > 1.5
+
+
+@pytest.mark.parametrize("url", [FUTBIN_URL, PROCLUBS_URL])
+def test_sync_client_passes_bot_protection(url: str):
+    resp = sync_get_with_fresh_ips(url, browser=Browser.CHROME)
+    assert resp.http_version == "HTTP/2"
