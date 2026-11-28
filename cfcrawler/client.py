@@ -2,7 +2,7 @@ import random
 import typing
 from functools import lru_cache
 
-from httpx import AsyncHTTPTransport, _types
+from httpx import AsyncHTTPTransport, Headers, Proxy, _types
 from httpx._client import AsyncClient as _AsyncClient
 from httpx._config import (
     DEFAULT_LIMITS,
@@ -14,8 +14,13 @@ from httpx._transports.base import AsyncBaseTransport
 from typing_extensions import assert_never
 
 from cfcrawler.tls import mimic_tls_fingerprint_from_browser
+from cfcrawler.transport import CurlTransport
 from cfcrawler.types import Browser
-from cfcrawler.user_agent import get_all_ua_for_specific_browser
+from cfcrawler.user_agent import (
+    get_all_ua_for_specific_browser,
+    get_browser_headers,
+    get_user_agent_headers,
+)
 
 
 @lru_cache
@@ -57,7 +62,7 @@ class AsyncClient(_AsyncClient):
         verify: _types.VerifyTypes = False,
         cert: typing.Optional[_types.CertTypes] = None,
         http1: bool = True,
-        http2: bool = False,
+        http2: bool = True,
         proxies: typing.Optional[_types.ProxiesTypes] = None,
         mounts: typing.Optional[typing.Mapping[str, AsyncBaseTransport]] = None,
         timeout: _types.TimeoutTypes = DEFAULT_TIMEOUT_CONFIG,
@@ -78,8 +83,11 @@ class AsyncClient(_AsyncClient):
         self.user_agent_factory = user_agent_factory
         self.use_fake_useragent_library = use_fake_useragent_library
         self.default_user_agent = default_user_agent
-        self._custom_transport = transport or AsyncHTTPTransport()
+        self._custom_transport = transport or CurlTransport(
+            self.browser, http2=http2, verify=verify, cert=cert, limits=limits
+        )
         self.ecdh_curve = ecdh_curve
+        self._http2 = http2
         self.cipher_suite = cipher_suite
 
         super().__init__(
@@ -94,7 +102,9 @@ class AsyncClient(_AsyncClient):
             base_url=base_url,
             verify=verify,
             cert=cert,
-            http2=http2,
+            # HTTP/2 is negotiated by the transport; httpx would only demand
+            # the `h2` package for transports it builds itself.
+            http2=False,
             transport=self._custom_transport,
             app=app,
             http1=http1,
@@ -104,16 +114,54 @@ class AsyncClient(_AsyncClient):
             default_encoding=default_encoding,
             mounts=mounts,
         )
+        # Bypass the `headers` setter: it prepends httpx's own defaults, and
+        # header order is part of the browser fingerprint.
+        self._headers = Headers(get_browser_headers(self.browser))
+        self._set_headers_in_place(Headers(headers).multi_items())
         self.rotate_useragent()
 
-    def rotate_useragent(self):
-        self.headers.update({"User-Agent": self.get_random_user_agent()})
-        mimic_tls_fingerprint_from_browser(
-            pool=self._custom_transport._pool,
-            browser=self.browser,
-            ecdh_curve=self.ecdh_curve,
-            cipher_suite=self.cipher_suite,
+    def _init_proxy_transport(
+        self,
+        proxy: Proxy,
+        verify: _types.VerifyTypes = True,
+        cert: typing.Optional[_types.CertTypes] = None,
+        http1: bool = True,
+        http2: bool = False,
+        limits: Limits = DEFAULT_LIMITS,
+        trust_env: bool = True,
+    ) -> AsyncBaseTransport:
+        # httpx builds one transport per proxy pattern (incl. env proxies) and
+        # routes requests itself; each one just needs the browser handshake too.
+        # `http2` arrives as False because the client hides it from httpx.
+        return CurlTransport(
+            self.browser,
+            http2=self._http2,
+            verify=verify,
+            cert=cert,
+            proxy=proxy,
+            limits=limits,
         )
+
+    def rotate_useragent(self):
+        user_agent_headers = get_user_agent_headers(self.get_random_user_agent())
+        for client_hint in ("sec-ch-ua", "sec-ch-ua-platform"):
+            if client_hint not in user_agent_headers:
+                self.headers.pop(client_hint, None)
+        self._set_headers_in_place(user_agent_headers.items())
+        # Only a caller-supplied httpx transport still uses Python's `ssl`;
+        # the default CurlTransport already sends the real browser handshake.
+        if isinstance(self._custom_transport, AsyncHTTPTransport):
+            mimic_tls_fingerprint_from_browser(
+                pool=self._custom_transport._pool,
+                browser=self.browser,
+                ecdh_curve=self.ecdh_curve,
+                cipher_suite=self.cipher_suite,
+            )
+
+    def _set_headers_in_place(self, items: typing.Iterable[typing.Tuple[str, str]]):
+        # `Headers.update` moves keys to the end; item assignment keeps their slot.
+        for key, value in items:
+            self.headers[key] = value
 
     def get_random_user_agent(self) -> str:
         if self.default_user_agent:
