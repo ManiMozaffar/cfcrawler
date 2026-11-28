@@ -166,8 +166,8 @@ wheels = [
 
 [[package]]
 name = "cfcrawler"
-version = "0.2.0"
-source = { virtual = "." }
+version = "1.0.0"
+source = { editable = "." }
 dependencies = [
     { name = "curl-cffi" },
     { name = "httpx", extra = ["brotli", "zstd"] },
