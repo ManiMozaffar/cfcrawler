@@ -1,10 +1,11 @@
 [project]
 name = "cfcrawler"
-version = "0.2.0"
+version = "1.0.0"
 description = "Cloudflare scraper and cralwer written in Async"
 readme = "README.md"
 requires-python = ">=3.10"
 authors = [{ name = "Mani Mozaffar", email = "mani.mozaffar@gmail.com" }]
+license = "MIT"
 dependencies = [
     "curl-cffi>=0.17",
     # 0.28 removed the `proxies` and `app` arguments AsyncClient accepts.
@@ -28,12 +29,20 @@ dev-dependencies = [
 [project.optional-dependencies]
 ua = ["fake-useragent>=1.5.1"]
 
+[project.urls]
+Homepage = "https://github.com/ManiMozaffar/cfcrawler"
+Source = "https://github.com/ManiMozaffar/cfcrawler"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["cfcrawler"]
+
 [tool.pyright]
 typeCheckingMode = "standard"
 
 [tool.pytest.ini_options]
 addopts = "--tb=short --show-capture stdout"
 markers = ["live: hits real bot-protected sites (set CFCRAWLER_TEST_PROXY on CI)"]
-
-[tool.setuptools.package-data]
-"aioclock" = ["py.typed"]

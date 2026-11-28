@@ -3,32 +3,31 @@ name: release-main
 on:
   release:
     types: [published]
-    branches: [main]
 
 jobs:
   publish:
     runs-on: ubuntu-latest
     steps:
       - name: Check out
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
-      - name: Export tag
-        id: vars
-        run: echo tag=${GITHUB_REF#refs/*/} >> $GITHUB_OUTPUT
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
 
-      - name: Set up python
-        uses: actions/setup-python@v4
-        with:
-          python-version: ${{ matrix.python-version }}
-
-      - name: Install the latest version of rye
-        uses: eifinger/setup-rye@v4
-
-      - name: Build and publish
+      - name: Check version matches the release tag
         run: |
-          rye sync
-          rye build
-          rye publish --token $PYPI_TOKEN --yes
+          tag="${GITHUB_REF_NAME#v}"
+          pkg="$(uv version --short)"
+          if [ "$tag" != "$pkg" ]; then
+            echo "::error::Release tag is $tag but pyproject.toml has $pkg. Bump the version before releasing."
+            exit 1
+          fi
+
+      # rye publish bundles an old twine that rejects current hatchling metadata (2.4+).
+      - name: Build
+        run: uv build
+
+      - name: Publish
+        run: uv publish --token "$PYPI_TOKEN"
         env:
           PYPI_TOKEN: ${{ secrets.PYPI_TOKEN }}
-          RELEASE_VERSION: ${{ steps.vars.outputs.tag }}
